@@ -27,6 +27,5 @@ jobs:
         with:
           tier: balanced
           app-origin: https://trysemantic.dev
-          # Optional BYOK instead of managed credits:
-          # openrouter-api-key: ${{ secrets.OPENROUTER_API_KEY }}
+          # Optional Anthropic BYOK. Semantic still charges flat credits; your key is stored in OpenRouter BYOK:
           # anthropic-api-key: ${{ secrets.ANTHROPIC_API_KEY }}

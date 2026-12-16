@@ -21,6 +21,10 @@ inputs:
     description: Semantic control plane origin.
     required: false
     default: https://trysemantic.dev
+  auth-origin:
+    description: Semantic auth origin used for managed credit token exchange (defaults to app-origin if empty).
+    required: false
+    default: https://auth.trysemantic.dev
   image:
     description: Semantic action container image.
     required: false
@@ -63,7 +67,7 @@ runs:
           *.actions.githubusercontent.com:443
           pipelines.actions.githubusercontent.com:443
           results-receiver.actions.githubusercontent.com:443
-          trysemantic.dev:443
+          auth.trysemantic.dev:443
           openrouter.ai:443
           api.anthropic.com:443
     - name: Run Semantic review in sandbox
@@ -75,6 +79,7 @@ runs:
         INPUT_TIER: ${{ inputs.tier }}
         INPUT_FAIL_ON: ${{ inputs.fail-on }}
         INPUT_APP_ORIGIN: ${{ inputs.app-origin }}
+        INPUT_AUTH_ORIGIN: ${{ inputs.auth-origin }}
         ACTION_IMAGE: ${{ inputs.image }}
       run: |
         set -euo pipefail
@@ -91,12 +96,13 @@ runs:
         }
 
         APP_BASE="$(printf '%s' "$INPUT_APP_ORIGIN" | sed 's:/*$::')"
+        AUTH_BASE="$(printf '%s' "${INPUT_AUTH_ORIGIN:-$APP_BASE}" | sed 's:/*$::')"
         EFFECTIVE_OPENROUTER_KEY="${OPENROUTER_API_KEY_INPUT:-}"
         MANAGED_KEY_HASH=""
 
-        if [[ -z "$EFFECTIVE_OPENROUTER_KEY" && -z "${ANTHROPIC_API_KEY:-}" && -n "$APP_BASE" ]]; then
+        if [[ -z "$EFFECTIVE_OPENROUTER_KEY" && -z "${ANTHROPIC_API_KEY:-}" && -n "$APP_BASE" && -n "$AUTH_BASE" ]]; then
           OIDC_JWT="$(fetch_oidc_jwt "$APP_BASE")"
-          MINT_RESPONSE="$(curl -fsS --retry 3 --retry-delay 2 -X POST "${APP_BASE}/api/v1/action/token" \
+          MINT_RESPONSE="$(curl -fsS --retry 3 --retry-delay 2 -X POST "${AUTH_BASE}/api/v1/action/token" \
             -H "Authorization: Bearer ${OIDC_JWT}" \
             -H "Content-Type: application/json" \
             --data "{\"tier\":\"${INPUT_TIER}\"}")"
@@ -129,11 +135,11 @@ runs:
         cleanup() {
           local status=$?
           set +e
-          if [[ -n "$MANAGED_KEY_HASH" && -n "$APP_BASE" ]]; then
+          if [[ -n "$MANAGED_KEY_HASH" && -n "$APP_BASE" && -n "$AUTH_BASE" ]]; then
             local revoke_jwt=""
             revoke_jwt="$(fetch_oidc_jwt "$APP_BASE" 2>/dev/null)" || true
             if [[ -n "$revoke_jwt" ]]; then
-              curl -fsS -X POST "${APP_BASE}/api/v1/action/token/revoke" \
+              curl -fsS -X POST "${AUTH_BASE}/api/v1/action/token/revoke" \
                 -H "Authorization: Bearer ${revoke_jwt}" \
                 -H "Content-Type: application/json" \
                 --data "{\"keyHash\":\"${MANAGED_KEY_HASH}\"}" >/dev/null 2>&1 || true

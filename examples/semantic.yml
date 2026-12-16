@@ -1,0 +1,32 @@
+name: Semantic
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
+  checks: write
+  pull-requests: read
+  id-token: write
+
+concurrency:
+  group: semantic-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  review:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: TrySemantic/action@v1
+        with:
+          tier: balanced
+          app-origin: https://trysemantic.dev
+          # Optional BYOK instead of managed credits:
+          # openrouter-api-key: ${{ secrets.OPENROUTER_API_KEY }}
+          # anthropic-api-key: ${{ secrets.ANTHROPIC_API_KEY }}

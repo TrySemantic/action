@@ -1,0 +1,230 @@
+name: Semantic
+description: Review pull requests with Semantic in a hardened, read-only sandbox.
+author: TrySemantic
+branding:
+  icon: eye
+  color: purple
+inputs:
+  tier:
+    description: Review depth (fast, balanced, deep).
+    required: false
+    default: balanced
+  fail-on:
+    description: Optional severity threshold that fails the action.
+    required: false
+    default: ""
+  retention-days:
+    description: Days to retain the encrypted review artifact.
+    required: false
+    default: "14"
+  app-origin:
+    description: Semantic control plane origin.
+    required: false
+    default: https://trysemantic.dev
+  image:
+    description: Semantic action container image.
+    required: false
+    default: ghcr.io/jtsus/semantic-action:v1
+  github-token:
+    description: GitHub token used only by the isolated check-run publisher.
+    required: false
+    default: ${{ github.token }}
+  anthropic-api-key:
+    description: Optional Anthropic API key for BYOK reviews.
+    required: false
+    default: ""
+  openrouter-api-key:
+    description: Optional OpenRouter API key for BYOK reviews.
+    required: false
+    default: ""
+outputs:
+  artifact-id:
+    description: GitHub artifact id of the encrypted review bundle.
+    value: ${{ steps.upload.outputs.artifact-id }}
+  check-run-id:
+    description: GitHub check run id.
+    value: ${{ steps.publish.outputs.check-run-id }}
+  review-url:
+    description: URL of the Semantic review UI.
+    value: ${{ steps.publish.outputs.review-url }}
+runs:
+  using: composite
+  steps:
+    - name: Harden Runner
+      uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+      with:
+        egress-policy: block
+        allowed-endpoints: >
+          github.com:443
+          api.github.com:443
+          ghcr.io:443
+          pkg-containers.githubusercontent.com:443
+          *.githubusercontent.com:443
+          *.actions.githubusercontent.com:443
+          pipelines.actions.githubusercontent.com:443
+          results-receiver.actions.githubusercontent.com:443
+          trysemantic.dev:443
+          openrouter.ai:443
+          api.anthropic.com:443
+    - name: Run Semantic review in sandbox
+      id: review
+      shell: bash
+      env:
+        ANTHROPIC_API_KEY: ${{ inputs.anthropic-api-key }}
+        OPENROUTER_API_KEY_INPUT: ${{ inputs.openrouter-api-key }}
+        INPUT_TIER: ${{ inputs.tier }}
+        INPUT_FAIL_ON: ${{ inputs.fail-on }}
+        INPUT_APP_ORIGIN: ${{ inputs.app-origin }}
+        ACTION_IMAGE: ${{ inputs.image }}
+      run: |
+        set -euo pipefail
+
+        fetch_oidc_jwt() {
+          local audience="$1"
+          if [[ -z "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" || -z "${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-}" ]]; then
+            echo "Managed OpenRouter credits require permissions: id-token: write, or pass openrouter-api-key / anthropic-api-key." >&2
+            return 1
+          fi
+          curl -fsS -H "Authorization: Bearer ${ACTIONS_ID_TOKEN_REQUEST_TOKEN}" \
+            --get --data-urlencode "audience=${audience}" \
+            "${ACTIONS_ID_TOKEN_REQUEST_URL}" | node -e 'let data="";process.stdin.on("data",chunk=>data+=chunk);process.stdin.on("end",()=>{const payload=JSON.parse(data);if(!payload.value)process.exit(1);process.stdout.write(payload.value);});'
+        }
+
+        APP_BASE="$(printf '%s' "$INPUT_APP_ORIGIN" | sed 's:/*$::')"
+        EFFECTIVE_OPENROUTER_KEY="${OPENROUTER_API_KEY_INPUT:-}"
+        MANAGED_KEY_HASH=""
+
+        if [[ -z "$EFFECTIVE_OPENROUTER_KEY" && -z "${ANTHROPIC_API_KEY:-}" && -n "$APP_BASE" ]]; then
+          OIDC_JWT="$(fetch_oidc_jwt "$APP_BASE")"
+          MINT_RESPONSE="$(curl -fsS --retry 3 --retry-delay 2 -X POST "${APP_BASE}/api/v1/action/token" \
+            -H "Authorization: Bearer ${OIDC_JWT}" \
+            -H "Content-Type: application/json" \
+            --data "{\"tier\":\"${INPUT_TIER}\"}")"
+          mapfile -t MINT_PARTS < <(printf '%s' "$MINT_RESPONSE" | node -e 'let data="";process.stdin.on("data",chunk=>data+=chunk);process.stdin.on("end",()=>{const payload=JSON.parse(data);if(!payload.key||!payload.keyHash)process.exit(1);process.stdout.write(`${payload.key}\n${payload.keyHash}\n`);});')
+          if [[ "${#MINT_PARTS[@]}" -lt 2 ]]; then
+            echo "Could not mint a managed OpenRouter key for ${GITHUB_REPOSITORY:-this repository}" >&2
+            exit 1
+          fi
+          EFFECTIVE_OPENROUTER_KEY="${MINT_PARTS[0]}"
+          MANAGED_KEY_HASH="${MINT_PARTS[1]}"
+          unset OIDC_JWT MINT_RESPONSE
+        fi
+
+        if [[ -z "$EFFECTIVE_OPENROUTER_KEY" && -z "${ANTHROPIC_API_KEY:-}" ]]; then
+          echo "No model credentials available. Grant id-token: write or pass openrouter-api-key / anthropic-api-key." >&2
+          exit 1
+        fi
+        if [[ -z "${GITHUB_WORKSPACE:-}" || -z "${GITHUB_EVENT_PATH:-}" || ! -f "${GITHUB_EVENT_PATH}" ]]; then
+          echo "This action requires a pull_request event with GITHUB_WORKSPACE and GITHUB_EVENT_PATH." >&2
+          exit 1
+        fi
+
+        OUT_DIR="${RUNNER_TEMP}/semantic-review"
+        mkdir -p "$OUT_DIR"
+        chmod 0777 "$OUT_DIR"
+        REVIEW_HOST_OUT="${OUT_DIR}/github-output.txt"
+        : > "$REVIEW_HOST_OUT"
+        chmod 0666 "$REVIEW_HOST_OUT"
+
+        cleanup() {
+          local status=$?
+          set +e
+          if [[ -n "$MANAGED_KEY_HASH" && -n "$APP_BASE" ]]; then
+            local revoke_jwt=""
+            revoke_jwt="$(fetch_oidc_jwt "$APP_BASE" 2>/dev/null)" || true
+            if [[ -n "$revoke_jwt" ]]; then
+              curl -fsS -X POST "${APP_BASE}/api/v1/action/token/revoke" \
+                -H "Authorization: Bearer ${revoke_jwt}" \
+                -H "Content-Type: application/json" \
+                --data "{\"keyHash\":\"${MANAGED_KEY_HASH}\"}" >/dev/null 2>&1 || true
+            fi
+          fi
+          exit "$status"
+        }
+        trap cleanup EXIT
+
+        REVIEW_ENV_ARGS=(
+          -e HOME=/tmp
+          -e TMPDIR=/tmp
+          -e GITHUB_WORKSPACE=/workspace
+          -e GITHUB_EVENT_PATH=/event.json
+          -e GITHUB_OUTPUT=/github_output
+          -e GITHUB_REPOSITORY="${GITHUB_REPOSITORY:-}"
+          -e GITHUB_RUN_ID="${GITHUB_RUN_ID:-}"
+          -e INPUT_TIER="${INPUT_TIER}"
+          -e INPUT_FAIL_ON="${INPUT_FAIL_ON}"
+          -e INPUT_APP_ORIGIN="${INPUT_APP_ORIGIN}"
+        )
+        if [[ -n "${ANTHROPIC_API_KEY:-}" ]]; then
+          REVIEW_ENV_ARGS+=(-e "ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY}")
+        fi
+        if [[ -n "$EFFECTIVE_OPENROUTER_KEY" ]]; then
+          REVIEW_ENV_ARGS+=(-e "OPENROUTER_API_KEY=${EFFECTIVE_OPENROUTER_KEY}" -e "PI_PROVIDER=openrouter")
+        fi
+
+        docker run --rm \
+          --read-only --cap-drop ALL --security-opt no-new-privileges \
+          --user 1000:1000 --pids-limit 512 --ulimit nofile=4096:4096 \
+          --tmpfs /tmp:rw,noexec,nosuid,size=512m \
+          -v "${GITHUB_WORKSPACE}:/workspace:ro" \
+          -v "${OUT_DIR}:/out:rw" \
+          -v "${GITHUB_EVENT_PATH}:/event.json:ro" \
+          -v "${REVIEW_HOST_OUT}:/github_output:rw" \
+          "${REVIEW_ENV_ARGS[@]}" \
+          "$ACTION_IMAGE" \
+          review --repo-dir /workspace --output-dir /out
+
+        while IFS= read -r line; do
+          case "$line" in
+            artifact-name=*|bundle-path=*|metadata-path=*|conclusion=*) printf '%s\n' "$line" >> "$GITHUB_OUTPUT" ;;
+          esac
+        done < "$REVIEW_HOST_OUT"
+
+    - name: Upload encrypted review artifact
+      id: upload
+      uses: actions/upload-artifact@v4
+      with:
+        name: ${{ steps.review.outputs.artifact-name || format('semantic-review-{0}', github.run_id) }}
+        path: ${{ runner.temp }}/semantic-review/semantic-review-bundle.srb.enc
+        retention-days: ${{ inputs.retention-days }}
+        if-no-files-found: error
+
+    - name: Publish Semantic Check Run in sandbox
+      id: publish
+      shell: bash
+      env:
+        GITHUB_TOKEN: ${{ inputs.github-token }}
+        ARTIFACT_ID: ${{ steps.upload.outputs.artifact-id }}
+        INPUT_APP_ORIGIN: ${{ inputs.app-origin }}
+        ACTION_IMAGE: ${{ inputs.image }}
+      run: |
+        set -euo pipefail
+
+        OUT_DIR="${RUNNER_TEMP}/semantic-review"
+        PUBLISH_HOST_OUT="${OUT_DIR}/publish-output.txt"
+        : > "$PUBLISH_HOST_OUT"
+        chmod 0666 "$PUBLISH_HOST_OUT"
+
+        API_URL="${GITHUB_API_URL:-https://api.github.com}"
+
+        docker run --rm \
+          --read-only --cap-drop ALL --security-opt no-new-privileges \
+          --user 1000:1000 --pids-limit 256 --ulimit nofile=2048:2048 \
+          --tmpfs /tmp:rw,noexec,nosuid,size=128m \
+          -v "${OUT_DIR}:/out:ro" \
+          -v "${PUBLISH_HOST_OUT}:/github_output:rw" \
+          -e HOME=/tmp \
+          -e TMPDIR=/tmp \
+          -e GITHUB_OUTPUT=/github_output \
+          -e GITHUB_API_URL="${API_URL}" \
+          -e GITHUB_TOKEN="${GITHUB_TOKEN}" \
+          -e ARTIFACT_ID="${ARTIFACT_ID:-}" \
+          -e INPUT_APP_ORIGIN="${INPUT_APP_ORIGIN}" \
+          "$ACTION_IMAGE" \
+          publish --metadata /out/check-run-meta.json
+
+        while IFS= read -r line; do
+          case "$line" in
+            check-run-id=*|review-url=*) printf '%s\n' "$line" >> "$GITHUB_OUTPUT" ;;
+          esac
+        done < "$PUBLISH_HOST_OUT"

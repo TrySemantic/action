@@ -24,7 +24,7 @@ inputs:
   image:
     description: Semantic action container image.
     required: false
-    default: ghcr.io/jtsus/semantic-action:v1
+    default: ghcr.io/trysemantic/semantic-action:v1
   github-token:
     description: GitHub token used only by the isolated check-run publisher.
     required: false

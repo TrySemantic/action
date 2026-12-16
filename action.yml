@@ -25,6 +25,9 @@ inputs:
     description: Semantic action container image.
     required: false
     default: ghcr.io/trysemantic/semantic-action:v1
+  openrouter-api-key:
+    description: Short-lived OpenRouter key minted by the Semantic OIDC authentication step.
+    required: true
   github-token:
     description: GitHub token used only by the isolated check-run and PR description publisher.
     required: false
@@ -42,69 +45,11 @@ outputs:
 runs:
   using: composite
   steps:
-    - name: Authenticate with Semantic (OIDC)
-      id: auth
-      shell: bash
-      env:
-        INPUT_TIER: ${{ inputs.tier }}
-        INPUT_APP_ORIGIN: ${{ inputs.app-origin }}
-      run: |
-        set -euo pipefail
-
-        fetch_oidc_jwt() {
-          local audience="$1"
-          if [[ -z "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" || -z "${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-}" ]]; then
-            echo "Semantic reviews require GitHub OIDC permissions: id-token: write." >&2
-            return 1
-          fi
-          curl -fsS -H "Authorization: Bearer ${ACTIONS_ID_TOKEN_REQUEST_TOKEN}" \
-            --get --data-urlencode "audience=${audience}" \
-            "${ACTIONS_ID_TOKEN_REQUEST_URL}" | node -e 'let data="";process.stdin.on("data",chunk=>data+=chunk);process.stdin.on("end",()=>{const payload=JSON.parse(data);if(!payload.value)process.exit(1);process.stdout.write(payload.value);});'
-        }
-
-        APP_BASE="$(printf '%s' "$INPUT_APP_ORIGIN" | sed 's:/*$::')"
-        if [[ -z "$APP_BASE" ]]; then
-          echo "app-origin must be set for Semantic OIDC authentication." >&2
-          exit 1
-        fi
-        OIDC_JWT="$(fetch_oidc_jwt "$APP_BASE")"
-        MINT_BODY="$(node -e 'process.stdout.write(JSON.stringify({tier:process.env.INPUT_TIER||"balanced"}))')"
-        MINT_RESPONSE="$(curl -fsS --retry 3 --retry-delay 2 -X POST "${APP_BASE}/api/v1/action/token" \
-          -H "Authorization: Bearer ${OIDC_JWT}" \
-          -H "Content-Type: application/json" \
-          --data "$MINT_BODY")"
-        EFFECTIVE_OPENROUTER_KEY="$(printf '%s' "$MINT_RESPONSE" | node -e 'let data="";process.stdin.on("data",chunk=>data+=chunk);process.stdin.on("end",()=>{const payload=JSON.parse(data);if(!payload.key)process.exit(1);process.stdout.write(payload.key);});')"
-        if [[ -z "$EFFECTIVE_OPENROUTER_KEY" ]]; then
-          echo "Could not mint a Semantic OpenRouter key for ${GITHUB_REPOSITORY:-this repository}" >&2
-          exit 1
-        fi
-        echo "::add-mask::${EFFECTIVE_OPENROUTER_KEY}"
-        unset OIDC_JWT MINT_RESPONSE MINT_BODY
-
-        {
-          echo "openrouter-api-key=${EFFECTIVE_OPENROUTER_KEY}"
-        } >> "$GITHUB_OUTPUT"
-
-    - name: Harden Runner
-      uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
-      with:
-        egress-policy: block
-        allowed-endpoints: >
-          github.com:443
-          api.github.com:443
-          ghcr.io:443
-          pkg-containers.githubusercontent.com:443
-          *.githubusercontent.com:443
-          *.actions.githubusercontent.com:443
-          pipelines.actions.githubusercontent.com:443
-          results-receiver.actions.githubusercontent.com:443
-          openrouter.ai:443
-
     - name: Run Semantic review in sandbox
       id: review
       shell: bash
       env:
-        OPENROUTER_API_KEY: ${{ steps.auth.outputs.openrouter-api-key }}
+        OPENROUTER_API_KEY: ${{ inputs.openrouter-api-key }}
         INPUT_TIER: ${{ inputs.tier }}
         INPUT_FAIL_ON: ${{ inputs.fail-on }}
         INPUT_APP_ORIGIN: ${{ inputs.app-origin }}
@@ -113,9 +58,10 @@ runs:
         set -euo pipefail
 
         if [[ -z "${OPENROUTER_API_KEY:-}" ]]; then
-          echo "No OpenRouter key available. The OIDC auth step must mint an OpenRouter key before the review runs." >&2
+          echo "No OpenRouter key available. Run the Semantic OIDC authentication step before this action." >&2
           exit 1
         fi
+        echo "::add-mask::${OPENROUTER_API_KEY}"
         if [[ -z "${GITHUB_WORKSPACE:-}" || -z "${GITHUB_EVENT_PATH:-}" || ! -f "${GITHUB_EVENT_PATH}" ]]; then
           echo "This action requires a pull_request event with GITHUB_WORKSPACE and GITHUB_EVENT_PATH." >&2
           exit 1

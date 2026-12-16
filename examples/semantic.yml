@@ -23,7 +23,52 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      - name: Authenticate with Semantic (OIDC)
+        id: semantic-auth
+        shell: bash
+        env:
+          SEMANTIC_APP_ORIGIN: https://trysemantic.dev
+          SEMANTIC_TIER: balanced
+        run: |
+          set -euo pipefail
+
+          if [[ -z "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" || -z "${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-}" ]]; then
+            echo "Semantic reviews require GitHub OIDC permissions: id-token: write." >&2
+            exit 1
+          fi
+          APP_BASE="$(printf '%s' "$SEMANTIC_APP_ORIGIN" | sed 's:/*$::')"
+          if [[ -z "$APP_BASE" ]]; then
+            echo "SEMANTIC_APP_ORIGIN must be set for Semantic OIDC authentication." >&2
+            exit 1
+          fi
+          OIDC_RESPONSE="$(curl -fsS -H "Authorization: Bearer ${ACTIONS_ID_TOKEN_REQUEST_TOKEN}" --get --data-urlencode "audience=${APP_BASE}" "${ACTIONS_ID_TOKEN_REQUEST_URL}")"
+          OIDC_JWT="$(printf '%s' "$OIDC_RESPONSE" | node -e 'let data="";process.stdin.on("data",chunk=>data+=chunk);process.stdin.on("end",()=>{const payload=JSON.parse(data);if(!payload.value)process.exit(1);process.stdout.write(payload.value);});')"
+          MINT_BODY="$(node -e 'process.stdout.write(JSON.stringify({tier:process.env.SEMANTIC_TIER||"balanced"}))')"
+          MINT_RESPONSE="$(curl -fsS --retry 3 --retry-delay 2 -X POST "${APP_BASE}/api/v1/action/token" -H "Authorization: Bearer ${OIDC_JWT}" -H "Content-Type: application/json" --data "$MINT_BODY")"
+          OPENROUTER_KEY="$(printf '%s' "$MINT_RESPONSE" | node -e 'let data="";process.stdin.on("data",chunk=>data+=chunk);process.stdin.on("end",()=>{const payload=JSON.parse(data);if(!payload.key)process.exit(1);process.stdout.write(payload.key);});')"
+          if [[ -z "$OPENROUTER_KEY" ]]; then
+            echo "Could not mint a Semantic OpenRouter key for ${GITHUB_REPOSITORY:-this repository}" >&2
+            exit 1
+          fi
+          echo "::add-mask::${OPENROUTER_KEY}"
+          unset OIDC_RESPONSE OIDC_JWT MINT_BODY MINT_RESPONSE
+          echo "openrouter-api-key=${OPENROUTER_KEY}" >> "$GITHUB_OUTPUT"
+
+      - name: Harden Runner
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: block
+          disable-sudo: true
+          allowed-endpoints: >
+            github.com:443
+            api.github.com:443
+            ghcr.io:443
+            pkg-containers.githubusercontent.com:443
+            results-receiver.actions.githubusercontent.com:443
+            openrouter.ai:443
+
       - uses: TrySemantic/action@v1
         with:
           tier: balanced
           app-origin: https://trysemantic.dev
+          openrouter-api-key: ${{ steps.semantic-auth.outputs.openrouter-api-key }}

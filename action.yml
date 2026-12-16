@@ -26,7 +26,7 @@ inputs:
     required: false
     default: ghcr.io/trysemantic/semantic-action:v1
   github-token:
-    description: GitHub token used only by the isolated check-run publisher.
+    description: GitHub token used only by the isolated check-run and PR description publisher.
     required: false
     default: ${{ github.token }}
   anthropic-api-key:
@@ -189,7 +189,7 @@ runs:
         retention-days: ${{ inputs.retention-days }}
         if-no-files-found: error
 
-    - name: Publish Semantic Check Run in sandbox
+    - name: Publish Semantic Check Run and PR review link in sandbox
       id: publish
       shell: bash
       env:

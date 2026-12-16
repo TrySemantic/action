@@ -6,7 +6,7 @@ Semantic reviews pull requests on your GitHub-hosted runner inside a hardened, r
 
 1. Copy `examples/semantic.yml` to `.github/workflows/semantic.yml`.
 2. Open a pull request or push to a pull request branch.
-3. Wait for the Semantic check run and open its review link.
+3. Wait for the Semantic check run; the review link is also appended to the bottom of the pull request description as `Review with Semantic`.
 
 The recommended workflow runs on `pull_request` for `opened`, `synchronize`, and `reopened`, covering new pull requests and later commits on pull request branches.
 
@@ -20,7 +20,7 @@ on:
 permissions:
   contents: read
   checks: write
-  pull-requests: read
+  pull-requests: write
   id-token: write
 
 concurrency:
@@ -53,7 +53,7 @@ Managed credits use GitHub OIDC (`id-token: write`) and do not need an API key. 
 - The review container runs as a non-root user on a read-only root filesystem with all Linux capabilities dropped, `no-new-privileges`, and a read-only workspace mount.
 - The review container has no GitHub token and no OIDC token. Only the review inputs, a temporary OpenRouter key, and the repository content are available to it.
 - When using managed credits, the host step exchanges the OIDC token for a short-lived, capped OpenRouter key and revokes it after the review exits.
-- The check-run publisher runs in a separate step using the same image with the GitHub token, no workspace mount, and a read-only root filesystem.
+- The check-run publisher runs in a separate step using the same image with the GitHub token, no workspace mount, and a read-only root filesystem. It publishes the check run and adds or updates the `Review with Semantic` link at the bottom of the PR description.
 - Encrypted review artifacts are uploaded with `actions/upload-artifact`.
 
 Set `tier` to `fast`, `balanced`, or `deep`. Other inputs are `fail-on`, `retention-days`, `app-origin`, `image`, `github-token`, and the optional API key inputs.

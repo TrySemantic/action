@@ -29,10 +29,6 @@ inputs:
     description: GitHub token used only by the isolated check-run and PR description publisher.
     required: false
     default: ${{ github.token }}
-  anthropic-api-key:
-    description: Optional Anthropic API key for BYOK. Stored as a scoped OpenRouter BYOK credential; flat Semantic credits are still charged.
-    required: false
-    default: ""
 outputs:
   artifact-id:
     description: GitHub artifact id of the encrypted review bundle.
@@ -65,7 +61,6 @@ runs:
       id: auth
       shell: bash
       env:
-        ANTHROPIC_API_KEY_INPUT: ${{ inputs.anthropic-api-key }}
         INPUT_TIER: ${{ inputs.tier }}
         INPUT_APP_ORIGIN: ${{ inputs.app-origin }}
       run: |
@@ -87,12 +82,8 @@ runs:
           echo "app-origin must be set for Semantic OIDC authentication." >&2
           exit 1
         fi
-        if [[ -n "${ANTHROPIC_API_KEY_INPUT:-}" ]]; then
-          echo "::add-mask::${ANTHROPIC_API_KEY_INPUT}"
-        fi
-
         OIDC_JWT="$(fetch_oidc_jwt "$APP_BASE")"
-        MINT_BODY="$(node -e 'const body={tier:(process.env.INPUT_TIER||"balanced")};const key=(process.env.ANTHROPIC_API_KEY_INPUT||"").trim();if(key)body.anthropicApiKey=key;process.stdout.write(JSON.stringify(body));')"
+        MINT_BODY="$(node -e 'process.stdout.write(JSON.stringify({tier:process.env.INPUT_TIER||"balanced"}))')"
         MINT_RESPONSE="$(curl -fsS --retry 3 --retry-delay 2 -X POST "${APP_BASE}/api/v1/action/token" \
           -H "Authorization: Bearer ${OIDC_JWT}" \
           -H "Content-Type: application/json" \

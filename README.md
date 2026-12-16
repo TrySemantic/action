@@ -40,19 +40,19 @@ jobs:
         with:
           tier: balanced
           app-origin: https://trysemantic.dev
-          # Optional Anthropic BYOK. Semantic still charges flat credits; your key is stored in OpenRouter BYOK:
-          # anthropic-api-key: ${{ secrets.ANTHROPIC_API_KEY }}
 ```
 
-Every review authenticates with GitHub OIDC (`id-token: write`) and exchanges the token for a capped OpenRouter run key that expires after 1 hour. A review deducts a flat workspace credit amount when the action authenticates: `fast` costs 1 credit, `balanced` costs 3 credits, and `deep` costs 12 credits. The same flat credit charge applies when you pass `anthropic-api-key` for BYOK. In that case the key is sent only to the Semantic control plane during the OIDC exchange and stored as a workspace-scoped OpenRouter BYOK credential restricted to the minted run key, so all model traffic still runs through OpenRouter. OpenRouter applies its standard BYOK platform fee (5% of model list cost) to BYOK traffic.
+Every review authenticates with GitHub OIDC (`id-token: write`) and exchanges the token for a capped OpenRouter run key that expires after 1 hour. A review deducts a flat workspace credit amount when the action authenticates: `fast` costs 1 credit, `balanced` costs 3 credits, and `deep` costs 12 credits.
+
+Anthropic BYOK is configured for the organization in the Semantic control panel under organization settings, not in repository workflow files. When an organization has an Anthropic key connected, the control plane registers it during each run's OIDC exchange as a workspace-scoped OpenRouter BYOK credential restricted to that run key, so all model traffic still runs through OpenRouter and flat Semantic credits are still charged. OpenRouter applies its standard BYOK platform fee (5% of model list cost) to BYOK traffic.
 
 ## How the sandbox works
 
 - The action starts with `step-security/harden-runner` in block mode with an explicit endpoint allowlist. Egress from the runner is blocked except for GitHub, GHCR, `trysemantic.dev` (the Semantic token endpoint), and OpenRouter.
-- The `Authenticate with Semantic (OIDC)` step runs as a normal host step before the review container. It exchanges the GitHub OIDC token with `trysemantic.dev` for a capped OpenRouter key that expires automatically after 1 hour, and passes only that OpenRouter key to the review step. If you pass `anthropic-api-key`, it is included in that control-plane request for OpenRouter BYOK registration and is never passed to the review container. No revoke step is required.
+- The `Authenticate with Semantic (OIDC)` step runs as a normal host step before the review container. It exchanges the GitHub OIDC token with `trysemantic.dev` for a capped OpenRouter key that expires automatically after 1 hour, and passes only that OpenRouter key to the review step. If the organization has an Anthropic BYOK key connected in the Semantic control panel, the control plane attaches it as a scoped OpenRouter BYOK credential during that exchange. No provider key or revoke step is required in the workflow.
 - The review container runs as a non-root user on a read-only root filesystem with all Linux capabilities dropped, `no-new-privileges`, and a read-only workspace mount.
 - The review container has no GitHub token and no OIDC token. Only the review inputs, a temporary OpenRouter key, and the repository content are available to it.
 - The check-run publisher runs in a separate step using the same image with the GitHub token, no workspace mount, and a read-only root filesystem. It publishes the check run and adds or updates the `Review with Semantic` link at the bottom of the PR description.
 - Encrypted review artifacts are uploaded with `actions/upload-artifact`.
 
-Set `tier` to `fast`, `balanced`, or `deep`. Other inputs are `fail-on`, `retention-days`, `app-origin`, `image`, `github-token`, and optional `anthropic-api-key` for BYOK.
+Set `tier` to `fast`, `balanced`, or `deep`. Other inputs are `fail-on`, `retention-days`, `app-origin`, `image`, and `github-token`. Configure Anthropic BYOK in the Semantic control panel under organization settings.

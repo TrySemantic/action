@@ -21,10 +21,6 @@ inputs:
     description: Semantic control plane origin.
     required: false
     default: https://trysemantic.dev
-  auth-origin:
-    description: Semantic auth origin used for managed credit token exchange (defaults to app-origin if empty).
-    required: false
-    default: https://auth.trysemantic.dev
   image:
     description: Semantic action container image.
     required: false
@@ -67,20 +63,17 @@ runs:
           *.actions.githubusercontent.com:443
           pipelines.actions.githubusercontent.com:443
           results-receiver.actions.githubusercontent.com:443
-          auth.trysemantic.dev:443
+          trysemantic.dev:443
           openrouter.ai:443
           api.anthropic.com:443
-    - name: Run Semantic review in sandbox
-      id: review
+    - name: Authenticate with Semantic (OIDC)
+      id: auth
       shell: bash
       env:
-        ANTHROPIC_API_KEY: ${{ inputs.anthropic-api-key }}
+        ANTHROPIC_API_KEY_INPUT: ${{ inputs.anthropic-api-key }}
         OPENROUTER_API_KEY_INPUT: ${{ inputs.openrouter-api-key }}
         INPUT_TIER: ${{ inputs.tier }}
-        INPUT_FAIL_ON: ${{ inputs.fail-on }}
         INPUT_APP_ORIGIN: ${{ inputs.app-origin }}
-        INPUT_AUTH_ORIGIN: ${{ inputs.auth-origin }}
-        ACTION_IMAGE: ${{ inputs.image }}
       run: |
         set -euo pipefail
 
@@ -96,28 +89,47 @@ runs:
         }
 
         APP_BASE="$(printf '%s' "$INPUT_APP_ORIGIN" | sed 's:/*$::')"
-        AUTH_BASE="$(printf '%s' "${INPUT_AUTH_ORIGIN:-$APP_BASE}" | sed 's:/*$::')"
         EFFECTIVE_OPENROUTER_KEY="${OPENROUTER_API_KEY_INPUT:-}"
-        MANAGED_KEY_HASH=""
 
-        if [[ -z "$EFFECTIVE_OPENROUTER_KEY" && -z "${ANTHROPIC_API_KEY:-}" && -n "$APP_BASE" && -n "$AUTH_BASE" ]]; then
+        if [[ -z "$EFFECTIVE_OPENROUTER_KEY" && -z "${ANTHROPIC_API_KEY_INPUT:-}" && -n "$APP_BASE" ]]; then
           OIDC_JWT="$(fetch_oidc_jwt "$APP_BASE")"
-          MINT_RESPONSE="$(curl -fsS --retry 3 --retry-delay 2 -X POST "${AUTH_BASE}/api/v1/action/token" \
+          MINT_RESPONSE="$(curl -fsS --retry 3 --retry-delay 2 -X POST "${APP_BASE}/api/v1/action/token" \
             -H "Authorization: Bearer ${OIDC_JWT}" \
             -H "Content-Type: application/json" \
             --data "{\"tier\":\"${INPUT_TIER}\"}")"
-          mapfile -t MINT_PARTS < <(printf '%s' "$MINT_RESPONSE" | node -e 'let data="";process.stdin.on("data",chunk=>data+=chunk);process.stdin.on("end",()=>{const payload=JSON.parse(data);if(!payload.key||!payload.keyHash)process.exit(1);process.stdout.write(`${payload.key}\n${payload.keyHash}\n`);});')
-          if [[ "${#MINT_PARTS[@]}" -lt 2 ]]; then
+          EFFECTIVE_OPENROUTER_KEY="$(printf '%s' "$MINT_RESPONSE" | node -e 'let data="";process.stdin.on("data",chunk=>data+=chunk);process.stdin.on("end",()=>{const payload=JSON.parse(data);if(!payload.key)process.exit(1);process.stdout.write(payload.key);});')"
+          if [[ -z "$EFFECTIVE_OPENROUTER_KEY" ]]; then
             echo "Could not mint a managed OpenRouter key for ${GITHUB_REPOSITORY:-this repository}" >&2
             exit 1
           fi
-          EFFECTIVE_OPENROUTER_KEY="${MINT_PARTS[0]}"
-          MANAGED_KEY_HASH="${MINT_PARTS[1]}"
+          echo "::add-mask::${EFFECTIVE_OPENROUTER_KEY}"
           unset OIDC_JWT MINT_RESPONSE
         fi
 
-        if [[ -z "$EFFECTIVE_OPENROUTER_KEY" && -z "${ANTHROPIC_API_KEY:-}" ]]; then
+        if [[ -z "$EFFECTIVE_OPENROUTER_KEY" && -z "${ANTHROPIC_API_KEY_INPUT:-}" ]]; then
           echo "No model credentials available. Grant id-token: write or pass openrouter-api-key / anthropic-api-key." >&2
+          exit 1
+        fi
+
+        {
+          echo "openrouter-api-key=${EFFECTIVE_OPENROUTER_KEY}"
+        } >> "$GITHUB_OUTPUT"
+
+    - name: Run Semantic review in sandbox
+      id: review
+      shell: bash
+      env:
+        ANTHROPIC_API_KEY: ${{ inputs.anthropic-api-key }}
+        OPENROUTER_API_KEY: ${{ steps.auth.outputs.openrouter-api-key }}
+        INPUT_TIER: ${{ inputs.tier }}
+        INPUT_FAIL_ON: ${{ inputs.fail-on }}
+        INPUT_APP_ORIGIN: ${{ inputs.app-origin }}
+        ACTION_IMAGE: ${{ inputs.image }}
+      run: |
+        set -euo pipefail
+
+        if [[ -z "${OPENROUTER_API_KEY:-}" && -z "${ANTHROPIC_API_KEY:-}" ]]; then
+          echo "No model credentials available. Pass openrouter-api-key / anthropic-api-key or grant id-token: write for managed credits." >&2
           exit 1
         fi
         if [[ -z "${GITHUB_WORKSPACE:-}" || -z "${GITHUB_EVENT_PATH:-}" || ! -f "${GITHUB_EVENT_PATH}" ]]; then
@@ -131,23 +143,6 @@ runs:
         REVIEW_HOST_OUT="${OUT_DIR}/github-output.txt"
         : > "$REVIEW_HOST_OUT"
         chmod 0666 "$REVIEW_HOST_OUT"
-
-        cleanup() {
-          local status=$?
-          set +e
-          if [[ -n "$MANAGED_KEY_HASH" && -n "$APP_BASE" && -n "$AUTH_BASE" ]]; then
-            local revoke_jwt=""
-            revoke_jwt="$(fetch_oidc_jwt "$APP_BASE" 2>/dev/null)" || true
-            if [[ -n "$revoke_jwt" ]]; then
-              curl -fsS -X POST "${AUTH_BASE}/api/v1/action/token/revoke" \
-                -H "Authorization: Bearer ${revoke_jwt}" \
-                -H "Content-Type: application/json" \
-                --data "{\"keyHash\":\"${MANAGED_KEY_HASH}\"}" >/dev/null 2>&1 || true
-            fi
-          fi
-          exit "$status"
-        }
-        trap cleanup EXIT
 
         REVIEW_ENV_ARGS=(
           -e HOME=/tmp
@@ -164,8 +159,8 @@ runs:
         if [[ -n "${ANTHROPIC_API_KEY:-}" ]]; then
           REVIEW_ENV_ARGS+=(-e "ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY}")
         fi
-        if [[ -n "$EFFECTIVE_OPENROUTER_KEY" ]]; then
-          REVIEW_ENV_ARGS+=(-e "OPENROUTER_API_KEY=${EFFECTIVE_OPENROUTER_KEY}" -e "PI_PROVIDER=openrouter")
+        if [[ -n "${OPENROUTER_API_KEY:-}" ]]; then
+          REVIEW_ENV_ARGS+=(-e "OPENROUTER_API_KEY=${OPENROUTER_API_KEY}" -e "PI_PROVIDER=openrouter")
         fi
 
         docker run --rm \

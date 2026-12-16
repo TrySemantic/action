@@ -49,11 +49,11 @@ Managed credits use GitHub OIDC (`id-token: write`) and do not need an API key. 
 
 ## How the sandbox works
 
-- The action starts with `step-security/harden-runner` in block mode with an explicit endpoint allowlist. Egress from the runner is blocked except for GitHub, GHCR, `auth.trysemantic.dev` (the Semantic token endpoint), OpenRouter, and Anthropic when you pass an Anthropic key.
+- The action starts with `step-security/harden-runner` in block mode with an explicit endpoint allowlist. Egress from the runner is blocked except for GitHub, GHCR, `trysemantic.dev` (the Semantic token endpoint), OpenRouter, and Anthropic when you pass an Anthropic key.
+- The `Authenticate with Semantic (OIDC)` step runs as a normal host step before the review container. When using managed credits, it exchanges the GitHub OIDC token with `trysemantic.dev` for a capped OpenRouter key that expires automatically after 1 hour, and passes only that key to the review step. No revoke step is required.
 - The review container runs as a non-root user on a read-only root filesystem with all Linux capabilities dropped, `no-new-privileges`, and a read-only workspace mount.
 - The review container has no GitHub token and no OIDC token. Only the review inputs, a temporary OpenRouter key, and the repository content are available to it.
-- When using managed credits, the host step exchanges the OIDC token with `auth.trysemantic.dev` for a short-lived, capped OpenRouter key and revokes it after the review exits. The review container never receives OIDC tokens or network access to Semantic.
 - The check-run publisher runs in a separate step using the same image with the GitHub token, no workspace mount, and a read-only root filesystem. It publishes the check run and adds or updates the `Review with Semantic` link at the bottom of the PR description.
 - Encrypted review artifacts are uploaded with `actions/upload-artifact`.
 
-Set `tier` to `fast`, `balanced`, or `deep`. Other inputs are `fail-on`, `retention-days`, `app-origin`, `auth-origin` (default `https://auth.trysemantic.dev`; set empty to use `app-origin`, or to your dedicated auth endpoint when self-hosting), `image`, `github-token`, and the optional API key inputs.
+Set `tier` to `fast`, `balanced`, or `deep`. Other inputs are `fail-on`, `retention-days`, `app-origin`, `image`, `github-token`, and the optional API key inputs.

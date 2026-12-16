@@ -42,21 +42,6 @@ outputs:
 runs:
   using: composite
   steps:
-    - name: Harden Runner
-      uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
-      with:
-        egress-policy: block
-        allowed-endpoints: >
-          github.com:443
-          api.github.com:443
-          ghcr.io:443
-          pkg-containers.githubusercontent.com:443
-          *.githubusercontent.com:443
-          *.actions.githubusercontent.com:443
-          pipelines.actions.githubusercontent.com:443
-          results-receiver.actions.githubusercontent.com:443
-          trysemantic.dev:443
-          openrouter.ai:443
     - name: Authenticate with Semantic (OIDC)
       id: auth
       shell: bash
@@ -99,6 +84,21 @@ runs:
         {
           echo "openrouter-api-key=${EFFECTIVE_OPENROUTER_KEY}"
         } >> "$GITHUB_OUTPUT"
+
+    - name: Harden Runner
+      uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+      with:
+        egress-policy: block
+        allowed-endpoints: >
+          github.com:443
+          api.github.com:443
+          ghcr.io:443
+          pkg-containers.githubusercontent.com:443
+          *.githubusercontent.com:443
+          *.actions.githubusercontent.com:443
+          pipelines.actions.githubusercontent.com:443
+          results-receiver.actions.githubusercontent.com:443
+          openrouter.ai:443
 
     - name: Run Semantic review in sandbox
       id: review
